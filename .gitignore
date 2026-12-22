@@ -1,0 +1,19 @@
+# Python environment
+.venv/
+venv/
+__pycache__/
+*.pyc
+
+# Generated results
+outputs/*
+!outputs/.gitkeep
+
+# Videos (too large / may contain people)
+dataset/videos/*
+!dataset/videos/.gitkeep
+
+# YOLO model weights (downloaded automatically)
+*.pt
+
+# Editor settings
+.vscode/
