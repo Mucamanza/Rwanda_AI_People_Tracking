@@ -4,14 +4,19 @@ Examples:
     python person_tracking.py dataset/videos/people.mp4
     python person_tracking.py dataset/videos/traffic.mp4 --classes person car motorcycle
     python person_tracking.py dataset/videos/traffic.mp4 --classes all --vertical
-    python person_tracking.py 0                      (webcam)
+    python person_tracking.py 0                      (laptop webcam)
+    python person_tracking.py 0 --duration 60        (webcam, stop after 60 s)
+    python person_tracking.py http://192.168.1.5:8080/video   (phone camera)
+    python person_tracking.py rtsp://user:pass@192.168.1.20:554/stream1   (CCTV)
 """
 import argparse
+from datetime import datetime
 from pathlib import Path
+import time
 
 import cv2
 
-from tracker_core import CLASS_IDS, save_csv, track_video
+from tracker_core import CLASS_IDS, is_live, save_csv, source_name, track_video
 
 OUTPUT_DIR = Path("outputs")
 
@@ -19,7 +24,7 @@ OUTPUT_DIR = Path("outputs")
 def parse_args():
     p = argparse.ArgumentParser(description="Rwanda AI People & Vehicle Tracking")
     p.add_argument("source", nargs="?", default="dataset/videos/traffic.mp4",
-                   help="video path, or a webcam number such as 0")
+                   help="video path, webcam number (0, 1...) or camera URL (http://, rtsp://)")
     p.add_argument("--classes", nargs="+", default=["person"],
                    choices=list(CLASS_IDS) + ["all"],
                    help="what to count (default: person). 'all' = people and all vehicles")
@@ -30,6 +35,8 @@ def parse_args():
     p.add_argument("--vertical", action="store_true",
                    help="use a vertical line (count left/right movement)")
     p.add_argument("--imgsz", type=int, default=640, help="inference image size (default: 640)")
+    p.add_argument("--duration", type=float, default=None,
+                   help="stop after this many seconds (useful for live cameras)")
     p.add_argument("--no-window", action="store_true", help="do not show the preview window")
     return p.parse_args()
 
@@ -39,15 +46,24 @@ def main():
     source = int(args.source) if args.source.isdigit() else args.source
     classes = list(CLASS_IDS) if "all" in args.classes else args.classes
 
-    name = "camera" if isinstance(source, int) else Path(source).stem
+    name = source_name(source)
+    if is_live(source):
+        # Live recordings get a timestamp so earlier ones are not overwritten
+        name = f"{name}_{datetime.now():%Y%m%d_%H%M%S}"
     output_video = OUTPUT_DIR / f"{name}_tracked.mp4"
     output_csv = OUTPUT_DIR / f"{name}_counts.csv"
     show = not args.no_window
 
     print("RWANDA AI TRACKING STARTED!")
     print("Counting:", ", ".join(classes))
+    if is_live(source):
+        print("Live camera: press q in the video window (or Ctrl+C here) to stop.")
+    start = time.monotonic()
 
     def on_frame(frame_no, total, frame):
+        if args.duration and time.monotonic() - start >= args.duration:
+            print(f"Reached --duration {args.duration:g} s.")
+            return False
         if frame_no % 50 == 0:
             print(f"Processed {frame_no}/{total if total > 0 else '?'} frames")
         if show:
@@ -61,11 +77,20 @@ def main():
                 return False
         return True
 
-    summary, df = track_video(
-        source, output_video, class_names=classes, model_name=args.model,
-        conf=args.conf, line_position=args.line,
-        orientation="vertical" if args.vertical else "horizontal",
-        imgsz=args.imgsz, on_frame=on_frame)
+    try:
+        summary, df = track_video(
+            source, output_video, class_names=classes, model_name=args.model,
+            conf=args.conf, line_position=args.line,
+            orientation="vertical" if args.vertical else "horizontal",
+            imgsz=args.imgsz, on_frame=on_frame)
+    except (FileNotFoundError, RuntimeError) as err:
+        print("ERROR:", err)
+        if isinstance(source, int):
+            print("Close other apps that use the camera (Zoom, WhatsApp, Camera), "
+                  "or try another number such as 1.")
+        elif is_live(source):
+            print("Check the URL, and that the camera and this computer are on the same Wi-Fi.")
+        return
 
     if show:
         cv2.destroyAllWindows()
@@ -79,7 +104,7 @@ def main():
         print(f"WARNING: {output_csv} is open (Excel?). Results saved to {saved_csv}")
 
     print("\nTRACKING COMPLETED!")
-    print("Frames processed:", summary["frames"])
+    print("Frames processed:", summary["frames"], f"({summary['seconds']} s)")
     print(f"\n{'Class':<12}{'IN':>6}{'OUT':>6}{'Unique':>8}{'Max now':>9}")
     for c, s in summary["classes"].items():
         print(f"{c:<12}{s['in']:>6}{s['out']:>6}{s['unique']:>8}{s['max_in_frame']:>9}")

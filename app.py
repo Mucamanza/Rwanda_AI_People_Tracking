@@ -1,13 +1,15 @@
+from datetime import datetime
 from pathlib import Path
 import subprocess
+import time
 import urllib.request
 
 import cv2
 import pandas as pd
 import streamlit as st
 
-from tracker_core import (CLASS_IDS, LABELS_RW, classes_in_csv,
-                          normalise_legacy_csv, save_csv, track_video)
+from tracker_core import (CLASS_IDS, LABELS_RW, classes_in_csv, is_stream,
+                          normalise_legacy_csv, save_csv, source_name, track_video)
 
 # ================== INZIRA (PATHS) ==================
 VIDEO_DIR = Path("dataset/videos")
@@ -68,37 +70,47 @@ def chart_frame(df, classes, suffixes):
     return df.set_index("time_sec")[list(cols)].rename(columns=cols)
 
 
-def run_tracking(video_path, classes, model_name, conf, line_position,
-                 orientation, imgsz, preview_every):
-    out_video = OUTPUT_DIR / f"{video_path.stem}_tracked.mp4"
-    out_csv = OUTPUT_DIR / f"{video_path.stem}_counts.csv"
+def run_tracking(source, name, classes, model_name, conf, line_position,
+                 orientation, imgsz, preview_every, duration=None):
+    """duration: seconds to record from a live camera (None for video files)."""
+    out_video = OUTPUT_DIR / f"{name}_tracked.mp4"
+    out_csv = OUTPUT_DIR / f"{name}_counts.csv"
 
     progress = st.progress(0.0, text="Gutangira...")
     preview = st.empty()
+    start = time.monotonic()
 
     def on_frame(frame_no, total, frame):
         if frame_no % preview_every == 0:
             preview.image(cv2.cvtColor(frame, cv2.COLOR_BGR2RGB),
                           caption=f"Frame {frame_no}", width="stretch")
+        if duration:
+            elapsed = time.monotonic() - start
+            progress.progress(min(elapsed / duration, 1.0),
+                              text=f"Live: {elapsed:.0f}/{duration} s")
+            return elapsed < duration
         if total > 0:
             progress.progress(min(frame_no / total, 1.0),
                               text=f"Frame {frame_no}/{total}")
         return True
 
     try:
-        summary, df = track_video(video_path, out_video, class_names=classes,
+        summary, df = track_video(source, out_video, class_names=classes,
                                   model_name=model_name, conf=conf,
                                   line_position=line_position,
                                   orientation=orientation, imgsz=imgsz,
                                   on_frame=on_frame)
     except (FileNotFoundError, RuntimeError, ValueError) as err:
         st.error(str(err))
+        if duration:
+            st.info("Funga izindi porogaramu zikoresha camera (Zoom, WhatsApp, Camera), "
+                    "gerageza indi nimero (1, 2), cyangwa ugenzure URL na Wi-Fi.")
         return None
 
     progress.progress(1.0, text="Byarangiye!")
     preview.empty()
     if summary["frames"] == 0:
-        st.error("Nta frame n'imwe yasomwe muri iyi video.")
+        st.error("Nta frame n'imwe yasomwe. Genzura video cyangwa camera.")
         return None
 
     saved_csv = save_csv(df, out_csv)
@@ -119,10 +131,34 @@ st.caption("Kubona, gukurikirana no kubara abantu, imodoka na moto muri video ha
 # ----- Sidebar: video n'igenamiterere -----
 with st.sidebar:
     st.header("1. Hitamo video")
-    mode = st.radio("Inkomoko", ["Video iri muri dataset/videos", "Shyiramo video nshya"])
+    mode = st.radio("Inkomoko", ["Video iri muri dataset/videos", "Shyiramo video nshya",
+                                 "📷 Camera (live)"])
 
     video_path = None
-    if mode == "Shyiramo video nshya":
+    camera_source = None
+    duration = None
+    if mode == "📷 Camera (live)":
+        cam_type = st.radio("Ubwoko bwa camera",
+                            ["Camera ya mudasobwa (webcam)",
+                             "Camera ya telefoni cyangwa CCTV (URL)"])
+        if cam_type.startswith("Camera ya mudasobwa"):
+            camera_source = int(st.number_input(
+                "Nimero ya camera", 0, 5, 0,
+                help="0 = camera ya mudasobwa. Niba ufite indi camera (USB, DroidCam), gerageza 1."))
+        else:
+            url = st.text_input("URL ya camera",
+                                placeholder="http://192.168.1.5:8080/video",
+                                help="Telefoni (IP Webcam): http://IP:8080/video. "
+                                     "CCTV: rtsp://user:password@IP:554/...")
+            if url.strip():
+                if is_stream(url.strip()):
+                    camera_source = url.strip()
+                else:
+                    st.error("URL igomba gutangira na http://, https:// cyangwa rtsp://")
+        duration = st.slider("Igihe cyo gufata amashusho (amasegonda)", 10, 600, 60, 10)
+        st.caption("Camera ikora gusa iyo dashboard iri gukorera kuri mudasobwa yawe "
+                   "(`streamlit run app.py`), si kuri Streamlit Cloud.")
+    elif mode == "Shyiramo video nshya":
         uploaded = st.file_uploader("Hitamo video", type=VIDEO_TYPES)
         if uploaded is not None:
             video_path = VIDEO_DIR / uploaded.name
@@ -166,8 +202,9 @@ with st.sidebar:
                              help="Nto = byihuta; nini = bibona ibintu bito neza.")
     preview_every = st.slider("Erekana frame imwe kuri buri", 1, 30, 5)
 
+    source = camera_source if mode == "📷 Camera (live)" else video_path
     run = st.button("▶️ Tangira Tracking", type="primary", width="stretch",
-                    disabled=video_path is None or not classes)
+                    disabled=source is None or not classes)
 
 # ----- Kwerekana video yatoranyijwe -----
 if video_path is not None and "result" not in st.session_state:
@@ -177,11 +214,17 @@ if video_path is not None and "result" not in st.session_state:
         st.video(str(video_path))
 
 # ----- Gukora tracking -----
-if run and video_path is not None and classes:
+if run and source is not None and classes:
     st.session_state.pop("result", None)
-    st.subheader(f"Birakorwa: {video_path.name}")
-    result = run_tracking(video_path, classes, model_name, conf, line_position,
-                          orientation, imgsz, preview_every)
+    if mode == "📷 Camera (live)":
+        name = f"{source_name(source)}_{datetime.now():%Y%m%d_%H%M%S}"
+        st.subheader(f"Camera live: amasegonda {duration}")
+    else:
+        name = video_path.stem
+        st.subheader(f"Birakorwa: {video_path.name}")
+    result = run_tracking(source, name, classes, model_name, conf, line_position,
+                          orientation, imgsz, preview_every,
+                          duration if mode == "📷 Camera (live)" else None)
     if result:
         st.session_state["result"] = result
 
@@ -203,7 +246,7 @@ if result:
                            "Benshi icyarimwe": s["max_in_frame"]}
                           for c, s in summary["classes"].items()])
     st.dataframe(table, hide_index=True, width="stretch")
-    st.caption(f"Frames: {summary['frames']} (≈ {summary['frames'] / summary['fps']:.0f} amasegonda)")
+    st.caption(f"Frames: {summary['frames']} (≈ {summary['seconds']:.0f} amasegonda)")
 
     left, right = st.columns(2)
     with left:

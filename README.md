@@ -14,7 +14,7 @@ The goal is to show how AI can support people-flow and traffic analysis in Rwand
 - **Annotated output video** with colour-coded boxes, IDs, the counting line and a live count panel for each class
 - **CSV reports** with per-frame statistics for further analysis in Excel or pandas
 - **Streamlit dashboard** to choose or upload a video, adjust settings, watch progress, view charts and download results
-- Works with **video files** or a **webcam**
+- Works with **video files**, a **laptop webcam**, a **phone camera** or an **IP/CCTV camera** (live)
 
 ---
 
@@ -151,7 +151,6 @@ Other examples:
 python person_tracking.py dataset/videos/traffic.mp4 --classes all             # people + all vehicles
 python person_tracking.py dataset/videos/traffic.mp4 --classes car --vertical  # vertical counting line
 python person_tracking.py dataset/videos/traffic.mp4 --line 0.7 --conf 0.4     # line lower, stricter detections
-python person_tracking.py 0                                                    # webcam
 python person_tracking.py --help                                               # all options
 ```
 
@@ -163,6 +162,7 @@ python person_tracking.py --help                                               #
 | `--model` | `yolov8n.pt` | YOLO model |
 | `--conf` | `0.35` | Detection confidence |
 | `--imgsz` | `640` | Inference image size |
+| `--duration` | none | Stop after this many seconds (live cameras) |
 | `--no-window` | off | Do not show the preview window |
 
 A preview window opens while the video is processed. Press `q` to stop early.
@@ -181,6 +181,36 @@ motorcycle       ...
 Output video: outputs\traffic_tracked.mp4
 Output CSV: outputs\traffic_counts.csv
 ```
+
+---
+
+## Live cameras
+
+The source can be a live camera instead of a video file. Live recordings are saved with a timestamp, for example `outputs/camera0_20261222_143005_tracked.mp4`, so earlier recordings are not overwritten.
+
+| Camera | Source to use |
+|---|---|
+| Laptop webcam | `0` (or `1`, `2` for other USB cameras) |
+| Android phone with the **IP Webcam** app | `http://<phone-ip>:8080/video` |
+| Phone with **DroidCam** (Windows client installed) | appears as a webcam: `1` or `2` |
+| IP / CCTV camera | its RTSP URL, e.g. `rtsp://user:password@192.168.1.20:554/stream1` (see the camera's manual) |
+
+**Command line:**
+
+```bash
+python person_tracking.py 0 --classes person --duration 60
+python person_tracking.py http://192.168.1.5:8080/video --classes person car motorcycle --vertical
+```
+
+Press `q` in the video window, or `Ctrl+C` in the terminal, to stop. The results up to that moment are saved.
+
+**Dashboard:** choose **📷 Camera (live)** in the sidebar, pick the webcam number or paste the camera URL, set how many seconds to record, and click **▶️ Tangira Tracking**.
+
+Notes:
+
+- The phone or IP camera and the computer must be on the **same Wi-Fi network**. Open the URL in a browser first to check that it works.
+- Live cameras only work when the dashboard runs on your own computer (`streamlit run app.py`). The online Streamlit Cloud app cannot reach your webcam or your local network.
+- On a CPU the processing speed (often 5 to 15 frames per second) is lower than the camera speed, so the saved video may play faster than real time. Use `--imgsz 480` or `320` for smoother live tracking.
 
 ---
 
@@ -298,7 +328,7 @@ The dashboard can still display CSV files from the earlier person-only version (
 
 - Custom-angle counting lines and polygon zones
 - Fine-tune a model on Rwandan street footage (moto-taxis, minibuses)
-- Live dashboards from IP/CCTV cameras (RTSP streams)
+- Continuous 24/7 monitoring with hourly reports from CCTV cameras
 - Heatmaps of where people spend the most time
 - Daily and hourly reports for site managers
 

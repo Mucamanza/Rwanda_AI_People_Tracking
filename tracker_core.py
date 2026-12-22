@@ -3,6 +3,7 @@
 Used by both person_tracking.py (command line) and app.py (Streamlit dashboard).
 """
 from pathlib import Path
+import time
 
 import cv2
 import pandas as pd
@@ -59,13 +60,37 @@ class LineCounter:
             cv2.line(frame, (self.line, 0), (self.line, self.height), (255, 255, 0), 2)
 
 
+STREAM_PREFIXES = ("rtsp://", "rtmp://", "http://", "https://")
+
+
+def is_stream(source):
+    """True for a network camera URL (phone, IP camera, CCTV)."""
+    return isinstance(source, str) and source.lower().startswith(STREAM_PREFIXES)
+
+
+def is_live(source):
+    """True for a webcam or a network camera, False for a video file."""
+    return isinstance(source, int) or is_stream(source)
+
+
+def source_name(source):
+    """Short name used for output files."""
+    if isinstance(source, int):
+        return f"camera{source}"
+    if is_stream(source):
+        return "stream"
+    return Path(source).stem
+
+
 def open_source(source):
-    """Open a video file (path) or a webcam (integer index)."""
+    """Open a video file (path), a webcam (integer index) or a camera URL."""
     if isinstance(source, int):
         # On Windows, DirectShow is often more reliable than MSMF
         cap = cv2.VideoCapture(source, cv2.CAP_DSHOW)
         if not cap.isOpened():
             cap = cv2.VideoCapture(source)
+    elif is_stream(source):
+        cap = cv2.VideoCapture(source)
     else:
         path = Path(source)
         if not path.exists():
@@ -108,9 +133,11 @@ def track_video(source, output_video, class_names=("person",),
     model = YOLO(model_name)   # new model per video -> tracking IDs restart
     cap = open_source(source)
 
+    live = is_live(source)
     fps = cap.get(cv2.CAP_PROP_FPS)
-    if not fps or fps <= 0:
+    if not fps or fps <= 0 or fps > 120:   # cameras often report 0 or nonsense
         fps = 25
+    start = time.monotonic()
     width = int(cap.get(cv2.CAP_PROP_FRAME_WIDTH))
     height = int(cap.get(cv2.CAP_PROP_FRAME_HEIGHT))
     total = int(cap.get(cv2.CAP_PROP_FRAME_COUNT))
@@ -163,7 +190,9 @@ def track_video(source, output_video, class_names=("person",),
             draw_panel(frame, class_names, counter, in_frame)
             writer.write(frame)
 
-            row = {"frame": frame_no, "time_sec": round(frame_no / fps, 2)}
+            # Live cameras: real elapsed time. Video files: time in the video.
+            seconds = time.monotonic() - start if live else frame_no / fps
+            row = {"frame": frame_no, "time_sec": round(seconds, 2)}
             for c in class_names:
                 max_in_frame[c] = max(max_in_frame[c], in_frame[c])
                 row[f"{c}_in_frame"] = in_frame[c]
@@ -173,13 +202,18 @@ def track_video(source, output_video, class_names=("person",),
 
             if on_frame is not None and on_frame(frame_no, total, frame) is False:
                 break
+    except KeyboardInterrupt:
+        pass   # Ctrl+C stops a live camera but keeps the results so far
     finally:
         cap.release()
         writer.release()
 
+    elapsed = time.monotonic() - start
     summary = {
         "frames": frame_no,
         "fps": fps,
+        "live": live,
+        "seconds": round(elapsed if live else frame_no / fps, 1),
         "classes": {c: {"in": len(counter.ins[c]), "out": len(counter.outs[c]),
                         "unique": len(counter.seen[c]),
                         "max_in_frame": max_in_frame[c]}
