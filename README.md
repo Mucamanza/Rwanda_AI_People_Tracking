@@ -44,7 +44,9 @@ Rwanda_AI_People_Tracking/
 ├── tracker_core.py          # Shared detection, tracking and counting logic
 ├── person_tracking.py       # Command-line tool
 ├── app.py                   # Streamlit dashboard
-├── requirements.txt         # Python dependencies
+├── requirements.txt         # Python dependencies (CPU-only PyTorch)
+├── packages.txt             # System packages for Streamlit Community Cloud
+├── .streamlit/config.toml   # Streamlit settings (upload size, theme)
 └── README.md
 ```
 
@@ -179,6 +181,22 @@ motorcycle       ...
 Output video: outputs\traffic_tracked.mp4
 Output CSV: outputs\traffic_counts.csv
 ```
+
+---
+
+## Deploy online (Streamlit Community Cloud)
+
+The dashboard can run as a free public web app:
+
+1. Sign in at [share.streamlit.io](https://share.streamlit.io) with your GitHub account.
+2. Click **Create app** → **Deploy a public app from GitHub**.
+3. Choose this repository, branch `main`, and main file `app.py`.
+4. Optionally choose an app URL, and under **Advanced settings** select Python **3.11**.
+5. Click **Deploy**. The first build installs PyTorch and YOLO and takes several minutes.
+
+`packages.txt` installs the system libraries OpenCV needs, and `requirements.txt` installs the CPU-only build of PyTorch, which is much smaller than the default GPU build. Videos are not stored in the repository: on the web app, upload a video or click **⬇️ Kuramo video z'icyitegererezo** to download the sample videos.
+
+The free tier has limited CPU and memory, so use short videos (under a minute) and the `n` models. Uploaded videos are stored only temporarily on the server, but anyone with the link can use the app, so do not upload footage you are not allowed to share.
 
 ---
 

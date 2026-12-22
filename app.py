@@ -1,5 +1,6 @@
 from pathlib import Path
 import subprocess
+import urllib.request
 
 import cv2
 import pandas as pd
@@ -14,6 +15,13 @@ OUTPUT_DIR = Path("outputs")
 VIDEO_DIR.mkdir(parents=True, exist_ok=True)
 OUTPUT_DIR.mkdir(parents=True, exist_ok=True)
 VIDEO_TYPES = ["mp4", "avi", "mov", "mkv"]
+
+# Free sample videos (Intel IoT DevKit) for when dataset/videos is empty,
+# e.g. on Streamlit Community Cloud
+SAMPLE_VIDEOS = {
+    "people.mp4": "https://raw.githubusercontent.com/intel-iot-devkit/sample-videos/master/people-detection.mp4",
+    "traffic.mp4": "https://raw.githubusercontent.com/intel-iot-devkit/sample-videos/master/person-bicycle-car-detection.mp4",
+}
 
 st.set_page_config(page_title="Rwanda AI People Tracking",
                    page_icon="🚶", layout="wide")
@@ -32,6 +40,17 @@ def to_browser_mp4(src: Path):
            "-movflags", "+faststart", str(dst)]
     result = subprocess.run(cmd, capture_output=True)
     return dst if result.returncode == 0 and dst.exists() else None
+
+
+def download_samples():
+    """Kuramo video z'icyitegererezo muri dataset/videos."""
+    for name, url in SAMPLE_VIDEOS.items():
+        target = VIDEO_DIR / name
+        if not target.exists():
+            tmp = target.with_suffix(".part")
+            with urllib.request.urlopen(url, timeout=60) as response:
+                tmp.write_bytes(response.read())
+            tmp.rename(target)
 
 
 def rw(name):
@@ -117,6 +136,14 @@ with st.sidebar:
             video_path = VIDEO_DIR / chosen
         else:
             st.warning("Nta video iri muri dataset/videos.")
+            if st.button("⬇️ Kuramo video z'icyitegererezo", width="stretch"):
+                with st.spinner("Birakururwa..."):
+                    try:
+                        download_samples()
+                    except OSError as err:
+                        st.error(f"Ntibyakunze: {err}")
+                    else:
+                        st.rerun()
 
     st.header("2. Ibyo kubara")
     classes = st.multiselect("Hitamo", list(CLASS_IDS),

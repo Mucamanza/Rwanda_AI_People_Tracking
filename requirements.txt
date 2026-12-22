@@ -1,3 +1,7 @@
+# CPU-only PyTorch: much smaller, and works on any computer and on Streamlit Community Cloud
+--extra-index-url https://download.pytorch.org/whl/cpu
+torch
+torchvision
 ultralytics
 opencv-python
 streamlit
