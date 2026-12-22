@@ -1,17 +1,17 @@
 # Rwanda AI People Tracking
 
-A computer vision project that detects, tracks and counts people in video using **YOLO** object detection and **ByteTrack** multi-object tracking. It runs on an ordinary laptop CPU and includes both a command-line tool and an interactive **Streamlit** dashboard.
+A computer vision project that detects, tracks and counts people and vehicles (cars, motorcycles, bicycles, buses and trucks) in video using **YOLO** object detection and **ByteTrack** multi-object tracking. It runs on an ordinary laptop CPU and includes both a command-line tool and an interactive **Streamlit** dashboard.
 
-The goal is to show how AI can support people-flow analysis in Rwandan settings such as markets, bus stations, school entrances, shops and public buildings.
+The goal is to show how AI can support people-flow and traffic analysis in Rwandan settings such as markets, bus stations, roads with moto-taxis, school entrances, shops and public buildings.
 
 ---
 
 ## Features
 
-- **Person detection** with pretrained YOLO models (`yolov8n`, `yolo11n`, `yolov8s`)
-- **Multi-object tracking** that gives each person a persistent ID across frames
-- **Line-crossing counter** that counts people moving **IN** (downward) and **OUT** (upward) across a virtual line
-- **Annotated output video** with bounding boxes, IDs, the counting line and live counts
+- **Detection of people and vehicles** with pretrained YOLO models (`yolov8n`, `yolo11n`, `yolov8s`): person, bicycle, car, motorcycle, bus and truck
+- **Multi-object tracking** that gives each object a persistent ID across frames
+- **Line-crossing counter** per class, with a **horizontal** line (down = IN, up = OUT) or a **vertical** line (right = IN, left = OUT)
+- **Annotated output video** with colour-coded boxes, IDs, the counting line and a live count panel for each class
 - **CSV reports** with per-frame statistics for further analysis in Excel or pandas
 - **Streamlit dashboard** to choose or upload a video, adjust settings, watch progress, view charts and download results
 - Works with **video files** or a **webcam**
@@ -27,6 +27,7 @@ The goal is to show how AI can support people-flow analysis in Rwandan settings 
 | [Streamlit](https://streamlit.io/) | Web dashboard |
 | [pandas](https://pandas.pydata.org/) | Tabular results and CSV export |
 | [imageio-ffmpeg](https://github.com/imageio/imageio-ffmpeg) | Converts output video to H.264 so browsers can play it |
+| [argparse](https://docs.python.org/3/library/argparse.html) | Command-line options |
 
 Python **3.10+** is recommended (developed with Python 3.11).
 
@@ -40,7 +41,8 @@ Rwanda_AI_People_Tracking/
 ├── dataset/
 │   └── videos/              # Input videos (e.g. people.mp4, traffic.mp4)
 ├── outputs/                 # Generated videos and CSV reports
-├── person_tracking.py       # Command-line tracking and counting script
+├── tracker_core.py          # Shared detection, tracking and counting logic
+├── person_tracking.py       # Command-line tool
 ├── app.py                   # Streamlit dashboard
 ├── requirements.txt         # Python dependencies
 └── README.md
@@ -90,7 +92,7 @@ The YOLO model weights (for example `yolov8n.pt`, about 6 MB) are downloaded aut
 
 ### 4. Add a video
 
-Place one or more videos in `dataset/videos/`. To try the project with free sample videos:
+Place one or more videos in `dataset/videos/`. To try the project with free sample videos (people walking, and a car park with a car, a bicycle and pedestrians):
 
 **Windows (PowerShell):**
 
@@ -98,9 +100,14 @@ Place one or more videos in `dataset/videos/`. To try the project with free samp
 Invoke-WebRequest -Uri "https://raw.githubusercontent.com/intel-iot-devkit/sample-videos/master/people-detection.mp4" -OutFile "dataset\videos\people.mp4"
 ```
 
+```bash
+Invoke-WebRequest -Uri "https://raw.githubusercontent.com/intel-iot-devkit/sample-videos/master/person-bicycle-car-detection.mp4" -OutFile "dataset\videos\traffic.mp4"
+```
+
 **macOS / Linux:**
 
 ```bash
+curl -L -o dataset/videos/traffic.mp4 https://raw.githubusercontent.com/intel-iot-devkit/sample-videos/master/person-bicycle-car-detection.mp4
 curl -L -o dataset/videos/people.mp4 https://raw.githubusercontent.com/intel-iot-devkit/sample-videos/master/people-detection.mp4
 ```
 
@@ -117,9 +124,10 @@ streamlit run app.py
 Your browser opens at <http://localhost:8501>. Then:
 
 1. Choose a video from `dataset/videos/` or upload a new one in the sidebar.
-2. Adjust the settings (model, confidence, line position, image size).
-3. Click **▶️ Tangira Tracking** (Start Tracking).
-4. Review the metrics, charts and annotated video, and download the video or CSV.
+2. Choose what to count: **Abantu** (people), **Imodoka** (cars), **Moto** (motorcycles), **Amagare** (bicycles), **Bisi** (buses), **Amakamyo** (trucks).
+3. Adjust the settings (model, confidence, line direction and position, image size).
+4. Click **▶️ Tangira Tracking** (Start Tracking).
+5. Review the metrics per class, the charts and the annotated video, and download the video or CSV.
 
 Press `Ctrl+C` in the terminal to stop the dashboard.
 
@@ -129,12 +137,31 @@ Press `Ctrl+C` in the terminal to stop the dashboard.
 python person_tracking.py dataset/videos/people.mp4
 ```
 
+Count people, cars and motorcycles:
+
+```bash
+python person_tracking.py dataset/videos/traffic.mp4 --classes person car motorcycle
+```
+
 Other examples:
 
 ```bash
-python person_tracking.py dataset/videos/traffic.mp4   # another video
-python person_tracking.py 0                            # webcam
+python person_tracking.py dataset/videos/traffic.mp4 --classes all             # people + all vehicles
+python person_tracking.py dataset/videos/traffic.mp4 --classes car --vertical  # vertical counting line
+python person_tracking.py dataset/videos/traffic.mp4 --line 0.7 --conf 0.4     # line lower, stricter detections
+python person_tracking.py 0                                                    # webcam
+python person_tracking.py --help                                               # all options
 ```
+
+| Option | Default | Meaning |
+|---|---|---|
+| `--classes` | `person` | One or more of `person bicycle car motorcycle bus truck`, or `all` |
+| `--vertical` | off | Use a vertical line (count left/right movement) |
+| `--line` | `0.5` | Line position from `0.0` to `1.0` |
+| `--model` | `yolov8n.pt` | YOLO model |
+| `--conf` | `0.35` | Detection confidence |
+| `--imgsz` | `640` | Inference image size |
+| `--no-window` | off | Do not show the preview window |
 
 A preview window opens while the video is processed. Press `q` to stop early.
 
@@ -142,49 +169,65 @@ Example output:
 
 ```
 TRACKING COMPLETED!
-Frames processed: 596
-IN: 0 | OUT: 7
-Unique tracking IDs: 7
-Output video: outputs\people_tracked.mp4
-Output CSV: outputs\people_counts.csv
+Frames processed: 647
+
+Class           IN   OUT  Unique  Max now
+person           ...
+car              ...
+motorcycle       ...
+
+Output video: outputs\traffic_tracked.mp4
+Output CSV: outputs\traffic_counts.csv
 ```
 
 ---
 
 ## How it works
 
-1. **Detection:** each frame is passed to a YOLO model that is restricted to the COCO class `0` (person).
-2. **Tracking:** ByteTrack links detections between frames and assigns each person a tracking ID.
-3. **Counting:** a horizontal line is drawn across the frame (by default at 50% of its height). For every tracked person, the script compares the centre of the bounding box in the current frame with its previous position:
-   - crossing the line **downward** counts as **IN**
-   - crossing the line **upward** counts as **OUT**
+1. **Detection:** each frame is passed to a YOLO model that is restricted to the selected COCO classes:
 
-   Each ID is counted at most once per direction.
+   | Class | COCO ID | Dashboard label |
+   |---|---|---|
+   | person | 0 | Abantu |
+   | bicycle | 1 | Amagare |
+   | car | 2 | Imodoka |
+   | motorcycle | 3 | Moto |
+   | bus | 5 | Bisi |
+   | truck | 7 | Amakamyo |
+
+2. **Tracking:** ByteTrack links detections between frames and assigns each object a tracking ID.
+3. **Counting:** a line is drawn across the frame (by default in the middle). For every tracked object, the centre of its bounding box is compared with its previous position:
+   - **horizontal line:** crossing **downward** is **IN**, crossing **upward** is **OUT**
+   - **vertical line:** crossing **to the right** is **IN**, crossing **to the left** is **OUT**
+
+   Each ID is counted at most once per direction, and counts are kept separately for each class.
 4. **Output:** every frame is annotated and written to a new video, and per-frame statistics are saved to a CSV file.
 
 ---
 
 ## Outputs
 
-For an input video named `people.mp4`, the following files are created in `outputs/`:
+For an input video named `traffic.mp4`, the following files are created in `outputs/`:
 
 | File | Description |
 |---|---|
-| `people_tracked.mp4` | Annotated video with boxes, IDs, counting line and counts |
-| `people_tracked_web.mp4` | Browser-compatible (H.264) copy used by the dashboard |
-| `people_counts.csv` | Per-frame statistics |
+| `traffic_tracked.mp4` | Annotated video with boxes, IDs, counting line and counts |
+| `traffic_tracked_web.mp4` | Browser-compatible (H.264) copy used by the dashboard |
+| `traffic_counts.csv` | Per-frame statistics |
 
-CSV columns:
+CSV columns (`<class>` is each counted class, e.g. `person`, `car`, `motorcycle`):
 
 | Column | Meaning |
 |---|---|
 | `frame` | Frame number |
 | `time_sec` | Time in the video, in seconds |
-| `people_in_frame` | Number of people detected in that frame |
-| `in_count` | Cumulative number of people who crossed IN |
-| `out_count` | Cumulative number of people who crossed OUT |
+| `<class>_in_frame` | Number of objects of that class detected in the frame |
+| `<class>_in` | Cumulative number that crossed IN |
+| `<class>_out` | Cumulative number that crossed OUT |
 
-### Sample result (`people.mp4`)
+The dashboard can still display CSV files from the earlier person-only version (`people_in_frame`, `in_count`, `out_count`).
+
+### Sample result (`people.mp4`, people only)
 
 | Metric | Value |
 |---|---|
@@ -200,17 +243,21 @@ CSV columns:
 
 | Setting | Where | Default | Effect |
 |---|---|---|---|
-| Model | dashboard sidebar / `MODEL` in `person_tracking.py` | `yolov8n.pt` | `n` models are fastest; `s` models are more accurate but slower |
-| Confidence | dashboard / `CONF` | `0.35` | Higher values give fewer false detections but may miss people |
-| Line position | dashboard / `LINE_POSITION` | `0.5` | `0.1` = near the top, `0.9` = near the bottom |
-| Image size | dashboard / `imgsz` | `640` | Smaller (`320`, `480`) is faster; larger detects small or distant people better |
+| Classes | dashboard / `--classes` | person, car, motorcycle (dashboard); person (CLI) | What to detect and count |
+| Model | dashboard / `--model` | `yolov8n.pt` | `n` models are fastest; `s` models are more accurate but slower |
+| Confidence | dashboard / `--conf` | `0.35` | Higher values give fewer false detections but may miss people |
+| Line direction | dashboard / `--vertical` | horizontal | Horizontal counts up/down movement; vertical counts left/right movement |
+| Line position | dashboard / `--line` | `0.5` | `0.1` = near the top (or left), `0.9` = near the bottom (or right) |
+| Image size | dashboard / `--imgsz` | `640` | Smaller (`320`, `480`) is faster; larger detects small or distant people better |
 
 ---
 
 ## Limitations
 
-- **Tracking IDs are estimates of unique people.** If a person is hidden for a while (occlusion) or leaves and re-enters, they may receive a new ID.
-- **Only horizontal counting lines** are supported. People moving left to right will not be counted as IN or OUT.
+- **Tracking IDs are estimates of unique objects.** If a person or vehicle is hidden for a while (occlusion) or leaves and re-enters, it may receive a new ID.
+- **Only straight lines across the whole frame** are supported (horizontal or vertical), not diagonal lines or zones.
+- **Moto-taxis:** YOLO detects the motorcycle and the rider separately, so a moto with a rider usually counts as one `motorcycle` and one or two `person`.
+- Small or distant vehicles may be missed by the `n` models; try `yolov8s.pt` or a larger image size.
 - **CPU processing is slow** for long or high-resolution videos. A CUDA-capable GPU speeds it up considerably.
 - Accuracy depends on camera angle, lighting, crowd density and video quality.
 
@@ -231,8 +278,8 @@ CSV columns:
 
 ## Future work
 
-- Count vehicles (cars, motorcycles, buses, trucks) in traffic videos
-- Support vertical and custom-angle counting lines, or polygon zones
+- Custom-angle counting lines and polygon zones
+- Fine-tune a model on Rwandan street footage (moto-taxis, minibuses)
 - Live dashboards from IP/CCTV cameras (RTSP streams)
 - Heatmaps of where people spend the most time
 - Daily and hourly reports for site managers

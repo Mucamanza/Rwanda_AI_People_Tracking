@@ -4,7 +4,9 @@ import subprocess
 import cv2
 import pandas as pd
 import streamlit as st
-from ultralytics import YOLO
+
+from tracker_core import (CLASS_IDS, LABELS_RW, classes_in_csv,
+                          normalise_legacy_csv, save_csv, track_video)
 
 # ================== INZIRA (PATHS) ==================
 VIDEO_DIR = Path("dataset/videos")
@@ -32,108 +34,68 @@ def to_browser_mp4(src: Path):
     return dst if result.returncode == 0 and dst.exists() else None
 
 
-def process_video(video_path: Path, model_name: str, conf: float,
-                  line_position: float, imgsz: int, preview_every: int):
-    """Kurikirana abantu muri video, ubare IN/OUT, ubike video na CSV."""
-    model = YOLO(model_name)   # model nshya kuri buri video -> ID zitangira bushya
+def rw(name):
+    return LABELS_RW.get(name, name)
 
-    cap = cv2.VideoCapture(str(video_path))
-    if not cap.isOpened():
-        st.error(f"Ntibishobotse gufungura video: {video_path}")
-        return None
 
-    fps = cap.get(cv2.CAP_PROP_FPS) or 25
-    width = int(cap.get(cv2.CAP_PROP_FRAME_WIDTH))
-    height = int(cap.get(cv2.CAP_PROP_FRAME_HEIGHT))
-    total = int(cap.get(cv2.CAP_PROP_FRAME_COUNT))
+def chart_frame(df, classes, suffixes):
+    """Tegura imbonerahamwe y'igishushanyo ifite amazina y'Ikinyarwanda."""
+    cols = {}
+    for c in classes:
+        for suffix, label in suffixes:
+            col = f"{c}_{suffix}"
+            if col in df.columns:
+                cols[col] = f"{rw(c)}{label}"
+    return df.set_index("time_sec")[list(cols)].rename(columns=cols)
 
+
+def run_tracking(video_path, classes, model_name, conf, line_position,
+                 orientation, imgsz, preview_every):
     out_video = OUTPUT_DIR / f"{video_path.stem}_tracked.mp4"
     out_csv = OUTPUT_DIR / f"{video_path.stem}_counts.csv"
-    writer = cv2.VideoWriter(str(out_video), cv2.VideoWriter_fourcc(*"mp4v"),
-                             fps, (width, height))
-
-    line_y = int(height * line_position)
-    last_y, counted_in, counted_out, unique_ids = {}, set(), set(), set()
-    records = []
-    frame_no = 0
 
     progress = st.progress(0.0, text="Gutangira...")
     preview = st.empty()
 
-    while True:
-        ok, frame = cap.read()
-        if not ok:
-            break
-        frame_no += 1
-
-        results = model.track(frame, persist=True, classes=[0],
-                              tracker="bytetrack.yaml", conf=conf,
-                              imgsz=imgsz, device="cpu", verbose=False)
-        boxes = results[0].boxes
-
-        if boxes is not None and boxes.id is not None:
-            for (x1, y1, x2, y2), tid in zip(boxes.xyxy.int().tolist(),
-                                             boxes.id.int().tolist()):
-                unique_ids.add(tid)
-                cx, cy = (x1 + x2) // 2, (y1 + y2) // 2
-                if tid in last_y:
-                    prev = last_y[tid]
-                    if prev < line_y <= cy:
-                        counted_in.add(tid)       # amanutse -> IN
-                    elif prev > line_y >= cy:
-                        counted_out.add(tid)      # azamutse -> OUT
-                last_y[tid] = cy
-
-                cv2.rectangle(frame, (x1, y1), (x2, y2), (0, 200, 255), 2)
-                cv2.putText(frame, f"ID {tid}", (x1, y1 - 8),
-                            cv2.FONT_HERSHEY_SIMPLEX, 0.6, (0, 200, 255), 2)
-                cv2.circle(frame, (cx, cy), 4, (0, 0, 255), -1)
-
-        in_frame = len(boxes) if boxes is not None else 0
-        cv2.line(frame, (0, line_y), (width, line_y), (255, 255, 0), 2)
-        cv2.putText(frame, f"IN: {len(counted_in)}", (20, 40),
-                    cv2.FONT_HERSHEY_SIMPLEX, 1, (0, 255, 0), 2)
-        cv2.putText(frame, f"OUT: {len(counted_out)}", (20, 80),
-                    cv2.FONT_HERSHEY_SIMPLEX, 1, (255, 0, 0), 2)
-        cv2.putText(frame, f"In frame: {in_frame}", (20, 120),
-                    cv2.FONT_HERSHEY_SIMPLEX, 1, (255, 255, 255), 2)
-        writer.write(frame)
-
-        records.append({"frame": frame_no,
-                        "time_sec": round(frame_no / fps, 2),
-                        "people_in_frame": in_frame,
-                        "in_count": len(counted_in),
-                        "out_count": len(counted_out)})
-
+    def on_frame(frame_no, total, frame):
         if frame_no % preview_every == 0:
             preview.image(cv2.cvtColor(frame, cv2.COLOR_BGR2RGB),
                           caption=f"Frame {frame_no}", width="stretch")
         if total > 0:
             progress.progress(min(frame_no / total, 1.0),
                               text=f"Frame {frame_no}/{total}")
+        return True
 
-    cap.release()
-    writer.release()
+    try:
+        summary, df = track_video(video_path, out_video, class_names=classes,
+                                  model_name=model_name, conf=conf,
+                                  line_position=line_position,
+                                  orientation=orientation, imgsz=imgsz,
+                                  on_frame=on_frame)
+    except (FileNotFoundError, RuntimeError, ValueError) as err:
+        st.error(str(err))
+        return None
+
     progress.progress(1.0, text="Byarangiye!")
     preview.empty()
+    if summary["frames"] == 0:
+        st.error("Nta frame n'imwe yasomwe muri iyi video.")
+        return None
 
-    df = pd.DataFrame(records)
-    try:
-        df.to_csv(out_csv, index=False)
-    except PermissionError:
-        st.warning(f"{out_csv} ifunguye muri Excel, ntiyasimbujwe.")
+    saved_csv = save_csv(df, out_csv)
+    if saved_csv != out_csv:
+        st.warning(f"{out_csv} ifunguye muri Excel. Ibisubizo byabitswe muri {saved_csv}.")
 
     with st.spinner("Gutegura video kugira ngo yerekanwe muri browser..."):
         web_video = to_browser_mp4(out_video)
 
-    return {"video": out_video, "web_video": web_video, "csv": out_csv,
-            "df": df, "in": len(counted_in), "out": len(counted_out),
-            "unique": len(unique_ids), "frames": frame_no}
+    return {"summary": summary, "df": df, "classes": classes,
+            "video": out_video, "web_video": web_video, "csv": saved_csv}
 
 
 # ================== URUPAPURO (PAGE) ==================
-st.title("🚶 Rwanda AI People Tracking")
-st.caption("Kubona, gukurikirana no kubara abantu muri video hakoreshejwe YOLO")
+st.title("🚶 Rwanda AI People & Vehicle Tracking")
+st.caption("Kubona, gukurikirana no kubara abantu, imodoka na moto muri video hakoreshejwe YOLO")
 
 # ----- Sidebar: video n'igenamiterere -----
 with st.sidebar:
@@ -156,19 +118,29 @@ with st.sidebar:
         else:
             st.warning("Nta video iri muri dataset/videos.")
 
-    st.header("2. Igenamiterere")
+    st.header("2. Ibyo kubara")
+    classes = st.multiselect("Hitamo", list(CLASS_IDS),
+                             default=["person", "car", "motorcycle"],
+                             format_func=rw)
+
+    st.header("3. Igenamiterere")
     model_name = st.selectbox("Model", ["yolov8n.pt", "yolo11n.pt", "yolov8s.pt"],
                               help="'n' irihuta; 's' ibona neza ariko iratinda.")
     conf = st.slider("Confidence", 0.10, 0.90, 0.35, 0.05,
-                     help="Hejuru = amakosa make, ariko abantu bamwe bashobora kubura.")
-    line_position = st.slider("Aho umurongo wa IN/OUT uri", 0.1, 0.9, 0.5, 0.05,
-                              help="0.1 = hejuru, 0.9 = hasi")
+                     help="Hejuru = amakosa make, ariko bimwe bishobora kubura.")
+    orientation_label = st.radio(
+        "Umurongo wa IN/OUT",
+        ["Utambitse (—): hasi = IN, hejuru = OUT",
+         "Uhagaze (|): iburyo = IN, ibumoso = OUT"])
+    orientation = "horizontal" if orientation_label.startswith("Utambitse") else "vertical"
+    line_position = st.slider("Aho umurongo uri", 0.1, 0.9, 0.5, 0.05,
+                              help="Utambitse: 0.1 = hejuru. Uhagaze: 0.1 = ibumoso.")
     imgsz = st.select_slider("Ingano y'ishusho (imgsz)", [320, 480, 640], value=640,
-                             help="Nto = byihuta; nini = bibona neza.")
+                             help="Nto = byihuta; nini = bibona ibintu bito neza.")
     preview_every = st.slider("Erekana frame imwe kuri buri", 1, 30, 5)
 
-    run = st.button("▶️ Tangira Tracking", type="primary",
-                    width="stretch", disabled=video_path is None)
+    run = st.button("▶️ Tangira Tracking", type="primary", width="stretch",
+                    disabled=video_path is None or not classes)
 
 # ----- Kwerekana video yatoranyijwe -----
 if video_path is not None and "result" not in st.session_state:
@@ -178,35 +150,41 @@ if video_path is not None and "result" not in st.session_state:
         st.video(str(video_path))
 
 # ----- Gukora tracking -----
-if run and video_path is not None:
+if run and video_path is not None and classes:
     st.session_state.pop("result", None)
     st.subheader(f"Birakorwa: {video_path.name}")
-    result = process_video(video_path, model_name, conf,
-                           line_position, imgsz, preview_every)
+    result = run_tracking(video_path, classes, model_name, conf, line_position,
+                          orientation, imgsz, preview_every)
     if result:
         st.session_state["result"] = result
 
 # ----- Ibisubizo -----
 result = st.session_state.get("result")
 if result:
+    summary, df, done_classes = result["summary"], result["df"], result["classes"]
     st.divider()
     st.subheader("📊 Ibisubizo")
 
-    c1, c2, c3, c4, c5 = st.columns(5)
-    c1.metric("IN", result["in"])
-    c2.metric("OUT", result["out"])
-    c3.metric("Abantu batandukanye (IDs)", result["unique"])
-    c4.metric("Benshi icyarimwe", int(result["df"]["people_in_frame"].max()))
-    c5.metric("Frames", result["frames"])
+    cols = st.columns(len(done_classes))
+    for col, c in zip(cols, done_classes):
+        s = summary["classes"][c]
+        col.metric(rw(c), s["unique"], help="Umubare w'ibitandukanye byabonetse (IDs)")
+        col.caption(f"IN **{s['in']}** · OUT **{s['out']}** · benshi icyarimwe **{s['max_in_frame']}**")
+
+    table = pd.DataFrame([{"Icyiciro": rw(c), "IN": s["in"], "OUT": s["out"],
+                           "Byabonetse (IDs)": s["unique"],
+                           "Benshi icyarimwe": s["max_in_frame"]}
+                          for c, s in summary["classes"].items()])
+    st.dataframe(table, hide_index=True, width="stretch")
+    st.caption(f"Frames: {summary['frames']} (≈ {summary['frames'] / summary['fps']:.0f} amasegonda)")
 
     left, right = st.columns(2)
     with left:
-        st.markdown("**Abantu bari mu ishusho uko ibihe bigenda**")
-        st.line_chart(result["df"], x="time_sec", y="people_in_frame")
+        st.markdown("**Ibiri mu ishusho uko ibihe bigenda**")
+        st.line_chart(chart_frame(df, done_classes, [("in_frame", "")]))
     with right:
         st.markdown("**IN / OUT uko ibihe bigenda**")
-        st.line_chart(result["df"], x="time_sec", y=["in_count", "out_count"],
-                      color=["#2ecc71", "#e74c3c"])
+        st.line_chart(chart_frame(df, done_classes, [("in", " IN"), ("out", " OUT")]))
 
     st.markdown("**🎥 Video yakozwe**")
     if result["web_video"]:
@@ -219,20 +197,22 @@ if result:
     d1.download_button("⬇️ Kuramo video", result["video"].read_bytes(),
                        file_name=result["video"].name, mime="video/mp4",
                        width="stretch")
-    d2.download_button("⬇️ Kuramo CSV", result["df"].to_csv(index=False),
-                       file_name=result["csv"].name, mime="text/csv",
+    d2.download_button("⬇️ Kuramo CSV", df.to_csv(index=False),
+                       file_name=Path(result["csv"]).name, mime="text/csv",
                        width="stretch")
 
     with st.expander("Reba imbonerahamwe (table) yose"):
-        st.dataframe(result["df"], width="stretch")
+        st.dataframe(df, width="stretch")
 
 # ----- Ibisubizo bya kera -----
-old_csvs = sorted(OUTPUT_DIR.glob("*_counts.csv"))
+old_csvs = sorted(OUTPUT_DIR.glob("*_counts*.csv"))
 if old_csvs:
     with st.expander("📁 Ibisubizo byabanje (outputs/)"):
         pick = st.selectbox("Hitamo CSV", [p.name for p in old_csvs])
-        old = pd.read_csv(OUTPUT_DIR / pick)
-        if not old.empty:
-            st.line_chart(old, x="time_sec", y="people_in_frame")
-            st.write(f"IN: **{int(old['in_count'].iloc[-1])}** | "
-                     f"OUT: **{int(old['out_count'].iloc[-1])}**")
+        old = normalise_legacy_csv(pd.read_csv(OUTPUT_DIR / pick))
+        old_classes = classes_in_csv(old)
+        if not old.empty and old_classes:
+            st.line_chart(chart_frame(old, old_classes, [("in_frame", "")]))
+            last = old.iloc[-1]
+            st.write(" | ".join(f"{rw(c)}: IN **{int(last[f'{c}_in'])}**, "
+                                f"OUT **{int(last[f'{c}_out'])}**" for c in old_classes))
