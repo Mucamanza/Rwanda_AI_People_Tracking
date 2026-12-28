@@ -13,6 +13,7 @@ The goal is to show how AI can support people-flow and traffic analysis in Rwand
 - **Line-crossing counter** per class, with a **horizontal** line (down = IN, up = OUT) or a **vertical** line (right = IN, left = OUT)
 - **Annotated output video** with colour-coded boxes, IDs, the counting line and a live count panel for each class
 - **CSV reports** with per-frame statistics for further analysis in Excel or pandas
+- **Time reports** (hourly, or every 1, 5, 15 or 30 minutes) with IN, OUT, NET and the busiest period
 - **Streamlit dashboard** to choose or upload a video, adjust settings, watch progress, view charts and download results
 - Works with **video files**, a **laptop webcam**, a **phone camera** or an **IP/CCTV camera** (live)
 
@@ -42,6 +43,7 @@ Rwanda_AI_People_Tracking/
 │   └── videos/              # Input videos (e.g. people.mp4, traffic.mp4)
 ├── outputs/                 # Generated videos and CSV reports
 ├── tracker_core.py          # Shared detection, tracking and counting logic
+├── reports.py               # Hourly / per-interval reports from a counts CSV
 ├── person_tracking.py       # Command-line tool
 ├── app.py                   # Streamlit dashboard
 ├── requirements.txt         # Python dependencies (CPU-only PyTorch)
@@ -164,6 +166,8 @@ python person_tracking.py --help                                               #
 | `--imgsz` | `640` | Inference image size |
 | `--tracker` | `stable` | `stable`, `botsort` or `bytetrack` (see *Reducing ID switches*) |
 | `--min-frames` | `5` | Frames an ID must be seen before it counts as a new object |
+| `--report-interval` | `60` | Minutes per period in the time report |
+| `--start-time` | none | Clock time of the first frame of a video file, e.g. `"2026-12-28 08:00"` |
 | `--duration` | none | Stop after this many seconds (live cameras) |
 | `--no-window` | off | Do not show the preview window |
 
@@ -183,6 +187,40 @@ motorcycle       ...
 Output video: outputs\traffic_tracked.mp4
 Output CSV: outputs\traffic_counts.csv
 ```
+
+---
+
+## Hourly reports
+
+Every run also writes a time report next to the counts CSV, for example `outputs/Kigali_report_60min.csv`. For each period it gives, per class:
+
+| Column | Meaning |
+|---|---|
+| `period_start`, `period_end` | The period, e.g. `2026-12-28 08:00` to `2026-12-28 09:00` |
+| `frames` | Frames processed in that period |
+| `<class>_in`, `<class>_out` | Crossings IN and OUT **during that period** (not cumulative) |
+| `<class>_net` | IN − OUT, the change in the number of people inside |
+| `<class>_max_in_frame`, `<class>_avg_in_frame` | Highest and average number in the frame |
+
+The terminal also shows the busiest period for each class.
+
+- **Live cameras** use the real clock time, and the counts CSV is saved every minute while recording, so a long recording is not lost if the computer stops.
+- **Video files** start at 00:00 unless you give the time the video was recorded with `--start-time`.
+
+```bash
+python person_tracking.py http://192.168.1.5:8080/video --classes person --vertical            # hourly report
+python person_tracking.py dataset/videos/Kigali.mp4 --classes person car motorcycle --start-time "2026-12-28 08:00" --report-interval 1
+```
+
+To make a report from an existing counts CSV, with any interval:
+
+```bash
+python reports.py outputs/Kigali_counts.csv                    # hourly
+python reports.py outputs/Kigali_counts.csv --interval 15      # every 15 minutes
+python reports.py outputs/Kigali_counts.csv --interval 1 --start-time "2026-12-28 08:00"
+```
+
+In the dashboard, the **🕐 Raporo y'igihe** section shows the report as a table and a bar chart, with a download button. For video files, set the recording time under **🕐 Video yafashwe ryari?** in the sidebar. Reports also work for earlier CSV files under **📁 Ibisubizo byabanje**.
 
 ---
 
@@ -295,7 +333,8 @@ CSV columns (`<class>` is each counted class, e.g. `person`, `car`, `motorcycle`
 | Column | Meaning |
 |---|---|
 | `frame` | Frame number |
-| `time_sec` | Time in the video, in seconds |
+| `time_sec` | Time in the video (or since the start of a live recording), in seconds |
+| `timestamp` | Clock time of the frame (`YYYY-MM-DD HH:MM:SS`) |
 | `<class>_in_frame` | Number of objects of that class detected in the frame |
 | `<class>_in` | Cumulative number that crossed IN |
 | `<class>_out` | Cumulative number that crossed OUT |
@@ -355,7 +394,7 @@ The dashboard can still display CSV files from the earlier person-only version (
 
 - Custom-angle counting lines and polygon zones
 - Fine-tune a model on Rwandan street footage (moto-taxis, minibuses)
-- Continuous 24/7 monitoring with hourly reports from CCTV cameras
+- Continuous 24/7 monitoring that starts a new file every day
 - Heatmaps of where people spend the most time
 - Daily and hourly reports for site managers
 

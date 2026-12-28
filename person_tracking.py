@@ -16,6 +16,7 @@ import time
 
 import cv2
 
+from reports import parse_start_time, period_report, print_report, report_path
 from tracker_core import (CLASS_IDS, TRACKERS, is_live, save_csv, source_name,
                           track_video)
 
@@ -43,6 +44,11 @@ def parse_args():
                    help="frames an ID must be seen before it counts as a new object (default: 5)")
     p.add_argument("--duration", type=float, default=None,
                    help="stop after this many seconds (useful for live cameras)")
+    p.add_argument("--report-interval", type=int, default=60,
+                   help="minutes per period in the time report (default: 60 = hourly)")
+    p.add_argument("--start-time", default=None,
+                   help='clock time of the first frame of a video file, e.g. "2026-12-28 08:00" '
+                        "(live cameras use the current time)")
     p.add_argument("--no-window", action="store_true", help="do not show the preview window")
     return p.parse_args()
 
@@ -59,6 +65,11 @@ def main():
     output_video = OUTPUT_DIR / f"{name}_tracked.mp4"
     output_csv = OUTPUT_DIR / f"{name}_counts.csv"
     show = not args.no_window
+    try:
+        start_time = None if is_live(source) else parse_start_time(args.start_time)
+    except ValueError as err:
+        print("ERROR:", err)
+        return
 
     print("RWANDA AI TRACKING STARTED!")
     print("Counting:", ", ".join(classes), "| Tracker:", args.tracker)
@@ -89,6 +100,8 @@ def main():
             conf=args.conf, line_position=args.line,
             orientation="vertical" if args.vertical else "horizontal",
             imgsz=args.imgsz, tracker=args.tracker, min_frames=args.min_frames,
+            start_time=start_time,
+            autosave_csv=output_csv if is_live(source) else None,
             on_frame=on_frame)
     except (FileNotFoundError, RuntimeError) as err:
         print("ERROR:", err)
@@ -115,8 +128,14 @@ def main():
     print(f"\n{'Class':<12}{'IN':>6}{'OUT':>6}{'Unique':>8}{'Max now':>9}")
     for c, s in summary["classes"].items():
         print(f"{c:<12}{s['in']:>6}{s['out']:>6}{s['unique']:>8}{s['max_in_frame']:>9}")
+    report, report_classes = period_report(df, args.report_interval)
+    report_csv = report_path(output_csv, args.report_interval)
+    report_csv = save_csv(report, report_csv)
+    print_report(report, report_classes, args.report_interval)
+
     print("\nOutput video:", output_video)
     print("Output CSV:", saved_csv)
+    print("Time report:", report_csv)
 
 
 if __name__ == "__main__":

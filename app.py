@@ -1,4 +1,4 @@
-from datetime import datetime
+from datetime import date, datetime, time as dtime
 from pathlib import Path
 import subprocess
 import time
@@ -8,6 +8,7 @@ import cv2
 import pandas as pd
 import streamlit as st
 
+from reports import INTERVALS, busiest_periods, period_report
 from tracker_core import (CLASS_IDS, LABELS_RW, TRACKER_LABELS_RW, TRACKERS,
                           classes_in_csv, is_stream, normalise_legacy_csv,
                           save_csv, source_name, track_video)
@@ -56,6 +57,42 @@ def download_samples():
             tmp.rename(target)
 
 
+def interval_label(minutes):
+    return "Isaha 1" if minutes == 60 else f"Iminota {minutes}"
+
+
+def show_report(df, key, start_time=None):
+    """Raporo y'igihe (isaha ku isaha, iminota 15...) ivuye mu mbonerahamwe ya counts."""
+    interval = st.selectbox("Igihe cya buri gice", INTERVALS, index=INTERVALS.index(60),
+                            format_func=interval_label, key=f"interval_{key}")
+    report, classes = period_report(df, interval, start_time)
+    if report.empty:
+        st.info("Nta mibare ihari yo gukora raporo.")
+        return
+
+    table = pd.DataFrame({"Igihe": report["period_start"] + " → " + report["period_end"].str[11:]})
+    for c in classes:
+        table[f"{rw(c)} IN"] = report[f"{c}_in"]
+        table[f"{rw(c)} OUT"] = report[f"{c}_out"]
+        table[f"{rw(c)} NET"] = report[f"{c}_net"]
+        table[f"{rw(c)} benshi"] = report[f"{c}_max_in_frame"]
+    st.dataframe(table, hide_index=True, width="stretch")
+
+    traffic = pd.DataFrame({rw(c): report[f"{c}_in"] + report[f"{c}_out"] for c in classes})
+    traffic.index = report["period_start"].str[11:]
+    st.markdown("**Abambutse umurongo (IN + OUT) muri buri gice**")
+    st.bar_chart(traffic, stack=False)
+
+    for c, (start, end, n) in busiest_periods(report, classes).items():
+        st.write(f"🔝 {rw(c)}: igihe cyari gihuze kurusha ibindi ni **{start[11:]}–{end[11:]}** "
+                 f"({n} bambutse umurongo)")
+
+    st.download_button(f"⬇️ Kuramo raporo ({interval_label(interval)})",
+                       report.to_csv(index=False),
+                       file_name=f"{key}_report_{interval}min.csv", mime="text/csv",
+                       width="stretch", key=f"download_{key}")
+
+
 def rw(name):
     return LABELS_RW.get(name, name)
 
@@ -73,7 +110,7 @@ def chart_frame(df, classes, suffixes):
 
 def run_tracking(source, name, classes, model_name, conf, line_position,
                  orientation, imgsz, preview_every, duration=None,
-                 tracker="stable", min_frames=5):
+                 tracker="stable", min_frames=5, start_time=None):
     """duration: seconds to record from a live camera (None for video files)."""
     out_video = OUTPUT_DIR / f"{name}_tracked.mp4"
     out_csv = OUTPUT_DIR / f"{name}_counts.csv"
@@ -102,6 +139,8 @@ def run_tracking(source, name, classes, model_name, conf, line_position,
                                   line_position=line_position,
                                   orientation=orientation, imgsz=imgsz,
                                   tracker=tracker, min_frames=min_frames,
+                                  start_time=start_time,
+                                  autosave_csv=out_csv if duration else None,
                                   on_frame=on_frame)
     except (FileNotFoundError, RuntimeError, ValueError) as err:
         st.error(str(err))
@@ -184,6 +223,14 @@ with st.sidebar:
                     else:
                         st.rerun()
 
+    start_time = None
+    if mode != "📷 Camera (live)":
+        with st.expander("🕐 Video yafashwe ryari? (ku raporo)"):
+            st.caption("Iyo utabihinduye, raporo itangirira kuri 00:00 (igihe cyo muri video).")
+            shot_date = st.date_input("Itariki", date.today())
+            shot_time = st.time_input("Isaha video yatangiriyeho", dtime(0, 0), step=60)
+            start_time = datetime.combine(shot_date, shot_time)
+
     st.header("2. Ibyo kubara")
     classes = st.multiselect("Hitamo", list(CLASS_IDS),
                              default=["person", "car", "motorcycle"],
@@ -237,7 +284,7 @@ if run and source is not None and classes:
     result = run_tracking(source, name, classes, model_name, conf, line_position,
                           orientation, imgsz, preview_every,
                           duration if mode == "📷 Camera (live)" else None,
-                          tracker, min_frames)
+                          tracker, min_frames, start_time)
     if result:
         st.session_state["result"] = result
 
@@ -287,6 +334,9 @@ if result:
     with st.expander("Reba imbonerahamwe (table) yose"):
         st.dataframe(df, width="stretch")
 
+    st.subheader("🕐 Raporo y'igihe")
+    show_report(df, key=Path(result["csv"]).stem.replace("_counts", ""))
+
 # ----- Ibisubizo bya kera -----
 old_csvs = sorted(OUTPUT_DIR.glob("*_counts*.csv"))
 if old_csvs:
@@ -299,3 +349,5 @@ if old_csvs:
             last = old.iloc[-1]
             st.write(" | ".join(f"{rw(c)}: IN **{int(last[f'{c}_in'])}**, "
                                 f"OUT **{int(last[f'{c}_out'])}**" for c in old_classes))
+            st.markdown("**🕐 Raporo y'igihe**")
+            show_report(old, key=Path(pick).stem.replace("_counts", "") + "_old")

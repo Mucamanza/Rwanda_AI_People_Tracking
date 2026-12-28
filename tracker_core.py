@@ -2,6 +2,7 @@
 
 Used by both person_tracking.py (command line) and app.py (Streamlit dashboard).
 """
+from datetime import datetime, timedelta
 from pathlib import Path
 import importlib.util
 import tempfile
@@ -183,7 +184,8 @@ def draw_panel(frame, class_names, counter, in_frame):
 def track_video(source, output_video, class_names=("person",),
                 model_name="yolov8n.pt", conf=0.35, line_position=0.5,
                 orientation="horizontal", imgsz=640, device="cpu",
-                tracker="stable", min_frames=5, on_frame=None):
+                tracker="stable", min_frames=5, start_time=None,
+                autosave_csv=None, autosave_seconds=60, on_frame=None):
     """Detect, track and count objects in a video.
 
     on_frame(frame_no, total_frames, annotated_frame) is called after every
@@ -191,6 +193,11 @@ def track_video(source, output_video, class_names=("person",),
 
     tracker: one of TRACKERS ("stable", "botsort", "bytetrack").
     min_frames: frames an ID must be seen before it counts in "unique".
+    start_time: clock time of the first frame, used for the "timestamp"
+        column and time-based reports. Default: now for live cameras,
+        midnight today for video files (so times are relative to the video).
+    autosave_csv: if given, the results so far are written to this CSV every
+        autosave_seconds (protects long live recordings).
 
     Returns (summary, dataframe).
     """
@@ -207,6 +214,10 @@ def track_video(source, output_video, class_names=("person",),
     if not fps or fps <= 0 or fps > 120:   # cameras often report 0 or nonsense
         fps = 25
     start = time.monotonic()
+    if start_time is None:
+        start_time = (datetime.now().replace(microsecond=0) if live else
+                      datetime.now().replace(hour=0, minute=0, second=0, microsecond=0))
+    last_save = start
     width = int(cap.get(cv2.CAP_PROP_FRAME_WIDTH))
     height = int(cap.get(cv2.CAP_PROP_FRAME_HEIGHT))
     total = int(cap.get(cv2.CAP_PROP_FRAME_COUNT))
@@ -265,13 +276,22 @@ def track_video(source, output_video, class_names=("person",),
 
             # Live cameras: real elapsed time. Video files: time in the video.
             seconds = time.monotonic() - start if live else frame_no / fps
-            row = {"frame": frame_no, "time_sec": round(seconds, 2)}
+            stamp = start_time + timedelta(seconds=seconds)
+            row = {"frame": frame_no, "time_sec": round(seconds, 2),
+                   "timestamp": stamp.isoformat(sep=" ", timespec="seconds")}
             for c in class_names:
                 max_in_frame[c] = max(max_in_frame[c], in_frame[c])
                 row[f"{c}_in_frame"] = in_frame[c]
                 row[f"{c}_in"] = len(counter.ins[c])
                 row[f"{c}_out"] = len(counter.outs[c])
             records.append(row)
+
+            if autosave_csv and time.monotonic() - last_save >= autosave_seconds:
+                try:
+                    pd.DataFrame(records).to_csv(autosave_csv, index=False)
+                except PermissionError:
+                    pass   # file open in Excel; try again next time
+                last_save = time.monotonic()
 
             if on_frame is not None and on_frame(frame_no, total, frame) is False:
                 break
@@ -288,6 +308,7 @@ def track_video(source, output_video, class_names=("person",),
         "live": live,
         "seconds": round(elapsed if live else frame_no / fps, 1),
         "tracker": tracker,
+        "start_time": start_time,
         "classes": {c: {"in": len(counter.ins[c]), "out": len(counter.outs[c]),
                         "unique": len(counter.seen[c]),
                         "max_in_frame": max_in_frame[c]}
