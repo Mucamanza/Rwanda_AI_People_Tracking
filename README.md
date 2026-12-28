@@ -162,6 +162,8 @@ python person_tracking.py --help                                               #
 | `--model` | `yolov8n.pt` | YOLO model |
 | `--conf` | `0.35` | Detection confidence |
 | `--imgsz` | `640` | Inference image size |
+| `--tracker` | `stable` | `stable`, `botsort` or `bytetrack` (see *Reducing ID switches*) |
+| `--min-frames` | `5` | Frames an ID must be seen before it counts as a new object |
 | `--duration` | none | Stop after this many seconds (live cameras) |
 | `--no-window` | off | Do not show the preview window |
 
@@ -181,6 +183,31 @@ motorcycle       ...
 Output video: outputs\traffic_tracked.mp4
 Output CSV: outputs\traffic_counts.csv
 ```
+
+---
+
+## Reducing ID switches
+
+A tracker can give the same person a new ID when they are hidden for a moment, when the detection score drops for a few frames, or when the camera moves. IN/OUT counts are only slightly affected, but the number of unique IDs grows. The project offers three tracker profiles:
+
+| Profile | What it does | When to use it |
+|---|---|---|
+| `stable` (default) | ByteTrack tuned to keep IDs: lost tracks are remembered for 90 frames instead of 30, matching is more lenient, weak detections (down to 0.1) keep existing tracks alive, and a new ID needs a confidence 0.1 higher than the confidence setting | Most videos and fixed cameras |
+| `botsort` | BoT-SORT with the same tuning, plus camera-motion compensation and appearance (ReID) matching using YOLO's own features | Handheld or shaky phone cameras, crowded scenes, people hidden behind others. Slower |
+| `bytetrack` | Ultralytics' default ByteTrack settings | Comparing with earlier results |
+
+The tuned settings are built from the tracker files of the installed Ultralytics version, so they stay compatible after updates.
+
+In addition, an ID only counts towards the *unique* total after it has been seen in `--min-frames` frames (default 5), so IDs that appear for one or two frames because of flickering detections are ignored.
+
+```bash
+python person_tracking.py dataset/videos/Kigali.mp4 --classes person car motorcycle --tracker botsort
+python person_tracking.py http://192.168.1.5:8080/video --classes person --vertical --tracker stable --min-frames 10
+```
+
+In the dashboard, choose the profile under **4. Tracker (ID zihamye)**.
+
+Other tips: keep the camera fixed, make sure the scene is well lit, use a larger model (`yolov8s.pt`) for small or distant objects, and report **IN**, **OUT** and **IN − OUT** rather than the number of unique IDs.
 
 ---
 
@@ -302,7 +329,7 @@ The dashboard can still display CSV files from the earlier person-only version (
 
 ## Limitations
 
-- **Tracking IDs are estimates of unique objects.** If a person or vehicle is hidden for a while (occlusion) or leaves and re-enters, it may receive a new ID.
+- **Tracking IDs are estimates of unique objects.** The `stable` and `botsort` profiles reduce ID switches, but a person or vehicle that is hidden for a long time, or leaves and re-enters, can still receive a new ID.
 - **Only straight lines across the whole frame** are supported (horizontal or vertical), not diagonal lines or zones.
 - **Moto-taxis:** YOLO detects the motorcycle and the rider separately, so a moto with a rider usually counts as one `motorcycle` and one or two `person`.
 - Small or distant vehicles may be missed by the `n` models; try `yolov8s.pt` or a larger image size.

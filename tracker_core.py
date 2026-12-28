@@ -3,10 +3,13 @@
 Used by both person_tracking.py (command line) and app.py (Streamlit dashboard).
 """
 from pathlib import Path
+import importlib.util
+import tempfile
 import time
 
 import cv2
 import pandas as pd
+import yaml
 from ultralytics import YOLO
 
 # COCO class IDs that YOLO models detect out of the box
@@ -23,6 +26,62 @@ COLORS = {"person": (0, 200, 255), "bicycle": (255, 200, 0), "car": (0, 255, 0),
 
 VEHICLES = ["bicycle", "car", "motorcycle", "bus", "truck"]
 
+# ---------------------------------------------------------------------------
+# Tracker profiles (fewer ID switches)
+# ---------------------------------------------------------------------------
+# "stable"    ByteTrack tuned to keep IDs: remembers lost objects for longer,
+#             matches more leniently, and keeps tracks alive with
+#             low-confidence detections. Recommended default.
+# "botsort"   BoT-SORT with camera-motion compensation and appearance (ReID)
+#             matching: best when the camera shakes or people are hidden for
+#             a while. Slower.
+# "bytetrack" Ultralytics' default ByteTrack settings (the earlier behaviour).
+TRACKERS = ["stable", "botsort", "bytetrack"]
+TRACKER_LABELS_RW = {
+    "stable": "Stable (ByteTrack inoze) - byasabwe",
+    "botsort": "BoT-SORT + ReID (camera inyeganyega, iratinda)",
+    "bytetrack": "ByteTrack isanzwe (nk'iya mbere)",
+}
+LOW_DETECTION_CONF = 0.1   # weak detections only extend existing tracks
+
+
+def tracker_config(profile, conf):
+    """Return (tracker_yaml, detection_conf) for a tracker profile.
+
+    The installed Ultralytics defaults are read and only the tuned values are
+    changed, so the file always matches the installed Ultralytics version.
+    `conf` stays the confidence needed to start a new track; detections down
+    to LOW_DETECTION_CONF are passed to the tracker so that a person whose
+    score drops for a few frames keeps the same ID.
+    """
+    if profile not in TRACKERS:
+        raise ValueError(f"Unknown tracker '{profile}'. Choose one of {TRACKERS}.")
+    if profile == "bytetrack":
+        return "bytetrack.yaml", conf
+
+    base = "botsort" if profile == "botsort" else "bytetrack"
+    package_dir = Path(importlib.util.find_spec("ultralytics").submodule_search_locations[0])
+    cfg = yaml.safe_load((package_dir / "cfg" / "trackers" / f"{base}.yaml").read_text())
+
+    cfg.update({
+        "track_high_thresh": conf,                       # confident matches first
+        "track_low_thresh": LOW_DETECTION_CONF,          # then rescue weak detections
+        "new_track_thresh": round(min(conf + 0.1, 0.9), 2),  # start new IDs more carefully
+        "track_buffer": 90,                              # remember lost tracks ~3 s at 30 fps
+        "match_thresh": 0.9,                             # more lenient association
+    })
+    if base == "botsort":
+        cfg["gmc_method"] = "sparseOptFlow"              # compensate camera movement
+        if "with_reid" in cfg:
+            cfg["with_reid"] = True                      # appearance matching
+        if "model" in cfg:
+            cfg["model"] = "auto"                        # reuse YOLO features (no extra download)
+
+    out = Path(tempfile.gettempdir()) / "rwanda_ai_trackers" / f"{profile}_{conf:.2f}.yaml"
+    out.parent.mkdir(parents=True, exist_ok=True)
+    out.write_text(yaml.safe_dump(cfg, sort_keys=False))
+    return str(out), min(conf, LOW_DETECTION_CONF)
+
 
 class LineCounter:
     """Counts tracked objects that cross a horizontal or vertical line.
@@ -30,10 +89,12 @@ class LineCounter:
     Horizontal line: moving down = IN, moving up = OUT.
     Vertical line:   moving right = IN, moving left = OUT.
     Each tracking ID is counted at most once per direction.
+    An ID only counts as a new object ("seen") after min_frames frames, so
+    short-lived IDs from flickering detections do not inflate the total.
     """
 
     def __init__(self, width, height, class_names, position=0.5,
-                 orientation="horizontal"):
+                 orientation="horizontal", min_frames=5):
         self.horizontal = orientation == "horizontal"
         self.width, self.height = width, height
         self.line = int((height if self.horizontal else width) * position)
@@ -41,6 +102,8 @@ class LineCounter:
         self.ins = {c: set() for c in class_names}
         self.outs = {c: set() for c in class_names}
         self.seen = {c: set() for c in class_names}
+        self.min_frames = max(1, min_frames)
+        self.hits = {}
 
     def update(self, cls_name, tid, cx, cy):
         coord = cy if self.horizontal else cx
@@ -51,7 +114,9 @@ class LineCounter:
             elif prev > self.line >= coord:
                 self.outs[cls_name].add(tid)
         self.last[tid] = coord
-        self.seen[cls_name].add(tid)
+        self.hits[tid] = self.hits.get(tid, 0) + 1
+        if self.hits[tid] >= self.min_frames:
+            self.seen[cls_name].add(tid)
 
     def draw_line(self, frame):
         if self.horizontal:
@@ -118,17 +183,21 @@ def draw_panel(frame, class_names, counter, in_frame):
 def track_video(source, output_video, class_names=("person",),
                 model_name="yolov8n.pt", conf=0.35, line_position=0.5,
                 orientation="horizontal", imgsz=640, device="cpu",
-                on_frame=None):
+                tracker="stable", min_frames=5, on_frame=None):
     """Detect, track and count objects in a video.
 
     on_frame(frame_no, total_frames, annotated_frame) is called after every
     frame; if it returns False, processing stops early.
+
+    tracker: one of TRACKERS ("stable", "botsort", "bytetrack").
+    min_frames: frames an ID must be seen before it counts in "unique".
 
     Returns (summary, dataframe).
     """
     class_names = [c for c in class_names if c in CLASS_IDS]
     if not class_names:
         raise ValueError("Choose at least one class to count.")
+    tracker_yaml, detection_conf = tracker_config(tracker, conf)
 
     model = YOLO(model_name)   # new model per video -> tracking IDs restart
     cap = open_source(source)
@@ -147,7 +216,8 @@ def track_video(source, output_video, class_names=("person",),
     writer = cv2.VideoWriter(str(output_video), cv2.VideoWriter_fourcc(*"mp4v"),
                              fps, (width, height))
 
-    counter = LineCounter(width, height, class_names, line_position, orientation)
+    counter = LineCounter(width, height, class_names, line_position, orientation,
+                          min_frames)
     max_in_frame = {c: 0 for c in class_names}
     records = []
     frame_no = 0
@@ -161,7 +231,7 @@ def track_video(source, output_video, class_names=("person",),
 
             results = model.track(frame, persist=True,
                                   classes=[CLASS_IDS[c] for c in class_names],
-                                  tracker="bytetrack.yaml", conf=conf,
+                                  tracker=tracker_yaml, conf=detection_conf,
                                   imgsz=imgsz, device=device, verbose=False)
             boxes = results[0].boxes
             in_frame = {c: 0 for c in class_names}
@@ -169,11 +239,14 @@ def track_video(source, output_video, class_names=("person",),
             if boxes is not None and len(boxes) > 0:
                 cls_list = boxes.cls.int().tolist()
                 ids = boxes.id.int().tolist() if boxes.id is not None else [None] * len(cls_list)
-                for (x1, y1, x2, y2), cls_id, tid in zip(boxes.xyxy.int().tolist(),
-                                                         cls_list, ids):
+                scores = boxes.conf.tolist()
+                for (x1, y1, x2, y2), cls_id, tid, score in zip(
+                        boxes.xyxy.int().tolist(), cls_list, ids, scores):
                     name = CLASS_NAMES.get(cls_id)
                     if name not in in_frame:
                         continue
+                    if tid is None and score < conf:
+                        continue   # weak detection that no track claimed
                     in_frame[name] += 1
                     cx, cy = (x1 + x2) // 2, (y1 + y2) // 2
                     if tid is not None:
@@ -214,6 +287,7 @@ def track_video(source, output_video, class_names=("person",),
         "fps": fps,
         "live": live,
         "seconds": round(elapsed if live else frame_no / fps, 1),
+        "tracker": tracker,
         "classes": {c: {"in": len(counter.ins[c]), "out": len(counter.outs[c]),
                         "unique": len(counter.seen[c]),
                         "max_in_frame": max_in_frame[c]}

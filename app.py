@@ -8,8 +8,9 @@ import cv2
 import pandas as pd
 import streamlit as st
 
-from tracker_core import (CLASS_IDS, LABELS_RW, classes_in_csv, is_stream,
-                          normalise_legacy_csv, save_csv, source_name, track_video)
+from tracker_core import (CLASS_IDS, LABELS_RW, TRACKER_LABELS_RW, TRACKERS,
+                          classes_in_csv, is_stream, normalise_legacy_csv,
+                          save_csv, source_name, track_video)
 
 # ================== INZIRA (PATHS) ==================
 VIDEO_DIR = Path("dataset/videos")
@@ -71,7 +72,8 @@ def chart_frame(df, classes, suffixes):
 
 
 def run_tracking(source, name, classes, model_name, conf, line_position,
-                 orientation, imgsz, preview_every, duration=None):
+                 orientation, imgsz, preview_every, duration=None,
+                 tracker="stable", min_frames=5):
     """duration: seconds to record from a live camera (None for video files)."""
     out_video = OUTPUT_DIR / f"{name}_tracked.mp4"
     out_csv = OUTPUT_DIR / f"{name}_counts.csv"
@@ -99,6 +101,7 @@ def run_tracking(source, name, classes, model_name, conf, line_position,
                                   model_name=model_name, conf=conf,
                                   line_position=line_position,
                                   orientation=orientation, imgsz=imgsz,
+                                  tracker=tracker, min_frames=min_frames,
                                   on_frame=on_frame)
     except (FileNotFoundError, RuntimeError, ValueError) as err:
         st.error(str(err))
@@ -202,6 +205,15 @@ with st.sidebar:
                              help="Nto = byihuta; nini = bibona ibintu bito neza.")
     preview_every = st.slider("Erekana frame imwe kuri buri", 1, 30, 5)
 
+    st.header("4. Tracker (ID zihamye)")
+    tracker = st.selectbox("Tracker", TRACKERS, format_func=TRACKER_LABELS_RW.get,
+                           help="Stable: ID zihindagurika gake. BoT-SORT: ikwiriye camera "
+                                "inyeganyega cyangwa abantu bahishwa akanya. "
+                                "ByteTrack isanzwe: uko byari bimeze mbere.")
+    min_frames = st.slider("ID ibarwa nyuma ya frames", 1, 30, 5,
+                           help="ID igomba kugaragara muri frames zingana gutya kugira ngo "
+                                "ibarwe nk'ikintu gishya muri 'Byabonetse (IDs)'.")
+
     source = camera_source if mode == "📷 Camera (live)" else video_path
     run = st.button("▶️ Tangira Tracking", type="primary", width="stretch",
                     disabled=source is None or not classes)
@@ -224,7 +236,8 @@ if run and source is not None and classes:
         st.subheader(f"Birakorwa: {video_path.name}")
     result = run_tracking(source, name, classes, model_name, conf, line_position,
                           orientation, imgsz, preview_every,
-                          duration if mode == "📷 Camera (live)" else None)
+                          duration if mode == "📷 Camera (live)" else None,
+                          tracker, min_frames)
     if result:
         st.session_state["result"] = result
 

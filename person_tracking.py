@@ -16,7 +16,8 @@ import time
 
 import cv2
 
-from tracker_core import CLASS_IDS, is_live, save_csv, source_name, track_video
+from tracker_core import (CLASS_IDS, TRACKERS, is_live, save_csv, source_name,
+                          track_video)
 
 OUTPUT_DIR = Path("outputs")
 
@@ -35,6 +36,11 @@ def parse_args():
     p.add_argument("--vertical", action="store_true",
                    help="use a vertical line (count left/right movement)")
     p.add_argument("--imgsz", type=int, default=640, help="inference image size (default: 640)")
+    p.add_argument("--tracker", default="stable", choices=TRACKERS,
+                   help="stable (default, fewer ID switches), botsort (shaky camera, "
+                        "people hidden for a while; slower) or bytetrack (original settings)")
+    p.add_argument("--min-frames", type=int, default=5,
+                   help="frames an ID must be seen before it counts as a new object (default: 5)")
     p.add_argument("--duration", type=float, default=None,
                    help="stop after this many seconds (useful for live cameras)")
     p.add_argument("--no-window", action="store_true", help="do not show the preview window")
@@ -55,7 +61,7 @@ def main():
     show = not args.no_window
 
     print("RWANDA AI TRACKING STARTED!")
-    print("Counting:", ", ".join(classes))
+    print("Counting:", ", ".join(classes), "| Tracker:", args.tracker)
     if is_live(source):
         print("Live camera: press q in the video window (or Ctrl+C here) to stop.")
     start = time.monotonic()
@@ -82,7 +88,8 @@ def main():
             source, output_video, class_names=classes, model_name=args.model,
             conf=args.conf, line_position=args.line,
             orientation="vertical" if args.vertical else "horizontal",
-            imgsz=args.imgsz, on_frame=on_frame)
+            imgsz=args.imgsz, tracker=args.tracker, min_frames=args.min_frames,
+            on_frame=on_frame)
     except (FileNotFoundError, RuntimeError) as err:
         print("ERROR:", err)
         if isinstance(source, int):
